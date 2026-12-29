@@ -1,0 +1,187 @@
+diff --git a/prismatic/vla/constants.py b/prismatic/vla/constants.py
+index 229ae944ab0844437434ac62265722d5c6c4b33a..9e1b480667edabc959c66d185222dfbcde26e73e 100644
+--- a/prismatic/vla/constants.py
++++ b/prismatic/vla/constants.py
+@@ -46,10 +46,36 @@ BRIDGE_CONSTANTS = {
+ 
+ 
+ # Function to detect robot platform from command line arguments
++
++# BEGIN PANDA_D4_CONSTANTS
++PANDA_D4_CONSTANTS = {
++    "NUM_ACTIONS_CHUNK": 8,
++    "ACTION_DIM": 7,
++    "PROPRIO_DIM": 8,
++    "ACTION_PROPRIO_NORMALIZATION_TYPE": NormalizationType.BOUNDS_Q99,
++}
++# END PANDA_D4_CONSTANTS
++
++
++# BEGIN PANDA_D3_CONSTANTS
++PANDA_D3_CONSTANTS = {
++    "NUM_ACTIONS_CHUNK": 8,
++    "ACTION_DIM": 7,
++    "PROPRIO_DIM": 8,
++    "ACTION_PROPRIO_NORMALIZATION_TYPE": NormalizationType.BOUNDS_Q99,
++}
++# END PANDA_D3_CONSTANTS
++
+ def detect_robot_platform():
+     cmd_args = " ".join(sys.argv).lower()
+ 
+-    if "libero" in cmd_args:
++    # PANDA_D3_PLATFORM_DETECTION
++    if "panda_pickplace_d3" in cmd_args or "panda_d3" in cmd_args:
++        return "PANDA_D3"
++    # PANDA_D4_PLATFORM_DETECTION
++    elif "panda_pickplace_d4" in cmd_args or "panda_d4" in cmd_args:
++        return "PANDA_D4"
++    elif "libero" in cmd_args:
+         return "LIBERO"
+     elif "aloha" in cmd_args:
+         return "ALOHA"
+@@ -64,7 +90,11 @@ def detect_robot_platform():
+ ROBOT_PLATFORM = detect_robot_platform()
+ 
+ # Set the appropriate constants based on the detected platform
+-if ROBOT_PLATFORM == "LIBERO":
++if ROBOT_PLATFORM == "PANDA_D3":
++    constants = PANDA_D3_CONSTANTS
++elif ROBOT_PLATFORM == "PANDA_D4":
++    constants = PANDA_D4_CONSTANTS
++elif ROBOT_PLATFORM == "LIBERO":
+     constants = LIBERO_CONSTANTS
+ elif ROBOT_PLATFORM == "ALOHA":
+     constants = ALOHA_CONSTANTS
+diff --git a/prismatic/vla/datasets/rlds/dataset.py b/prismatic/vla/datasets/rlds/dataset.py
+index f07215a2ddcd9d348b95d7caa8693985e8dc1c98..6b774a50cccb31b6bd09a685884058ad98d742b7 100644
+--- a/prismatic/vla/datasets/rlds/dataset.py
++++ b/prismatic/vla/datasets/rlds/dataset.py
+@@ -206,8 +206,18 @@ def make_dataset_from_rlds(
+         with tf.io.gfile.GFile(dataset_statistics, "r") as f:
+             dataset_statistics = json.load(f)
+     elif dataset_statistics is None:
++        # PANDA_D3_TRAIN_ONLY_STATISTICS
++        # PANDA_D4_TRAIN_ONLY_STATISTICS
++        statistics_split = (
++            "train"
++            if name in ("panda_pickplace_d3", "panda_pickplace_d4") and "train" in builder.info.splits
++            else "all"
++        )
+         full_dataset = dl.DLataset.from_rlds(
+-            builder, split="all", shuffle=False, num_parallel_reads=num_parallel_reads
++            builder,
++            split=statistics_split,
++            shuffle=False,
++            num_parallel_reads=num_parallel_reads,
+         ).traj_map(restructure, num_parallel_calls)
+         # tries to load from cache, otherwise computes on the fly
+         dataset_statistics = get_dataset_statistics(
+@@ -231,7 +241,12 @@ def make_dataset_from_rlds(
+         dataset_statistics["action"]["mask"] = np.array(action_normalization_mask)
+ 
+     # construct the dataset
+-    split = "train" if train else "val"
++    # PANDA_D3_OFFICIAL_SPLITS
++    # PANDA_D4_OFFICIAL_SPLITS
++    if name in ("panda_pickplace_d3", "panda_pickplace_d4") and "test" in builder.info.splits:
++        split = "train" if train else "test"
++    else:
++        split = "train" if train else "val"
+ 
+     dataset = dl.DLataset.from_rlds(builder, split=split, shuffle=shuffle, num_parallel_reads=num_parallel_reads)
+ 
+diff --git a/prismatic/vla/datasets/rlds/oxe/configs.py b/prismatic/vla/datasets/rlds/oxe/configs.py
+index 3222e023b85bae776be5772bfa1c26d7cf99cc53..b16282014f1e7a6f5671d2bc65852b34257177ee 100644
+--- a/prismatic/vla/datasets/rlds/oxe/configs.py
++++ b/prismatic/vla/datasets/rlds/oxe/configs.py
+@@ -52,6 +52,34 @@ class ActionEncoding(IntEnum):
+ 
+ # === Individual Dataset Configs ===
+ OXE_DATASET_CONFIGS = {
++
++    # BEGIN PANDA_D4_CONFIG
++    "panda_pickplace_d4": {
++        "image_obs_keys": {
++            "primary": "image",
++            "secondary": None,
++            "wrist": "wrist_image",
++        },
++        "depth_obs_keys": {"primary": None, "secondary": None, "wrist": None},
++        "state_obs_keys": ["joint_qpos", "gripper_open_fraction"],
++        "state_encoding": StateEncoding.JOINT,
++        "action_encoding": ActionEncoding.EEF_POS,
++    },
++    # END PANDA_D4_CONFIG
++
++    # BEGIN PANDA_D3_CONFIG
++    "panda_pickplace_d3": {
++        "image_obs_keys": {
++            "primary": "image",
++            "secondary": None,
++            "wrist": "wrist_image",
++        },
++        "depth_obs_keys": {"primary": None, "secondary": None, "wrist": None},
++        "state_obs_keys": ["joint_qpos", "gripper_open_fraction"],
++        "state_encoding": StateEncoding.JOINT,
++        "action_encoding": ActionEncoding.EEF_POS,
++    },
++    # END PANDA_D3_CONFIG
+     "fractal20220817_data": {
+         "image_obs_keys": {"primary": "image", "secondary": None, "wrist": None},
+         "depth_obs_keys": {"primary": None, "secondary": None, "wrist": None},
+diff --git a/prismatic/vla/datasets/rlds/oxe/mixtures.py b/prismatic/vla/datasets/rlds/oxe/mixtures.py
+index c5a2862fdf6bd2cd69232239f06b9f97caf0cad1..75d61f2d2a18cd96c1a8ca63bd73ba415ca75fca 100644
+--- a/prismatic/vla/datasets/rlds/oxe/mixtures.py
++++ b/prismatic/vla/datasets/rlds/oxe/mixtures.py
+@@ -9,6 +9,8 @@ from typing import Dict, List, Tuple
+ 
+ # fmt: off
+ OXE_NAMED_MIXTURES: Dict[str, List[Tuple[str, float]]] = {
++    "panda_pickplace_d4": [("panda_pickplace_d4", 1.0)],
++    "panda_pickplace_d3": [("panda_pickplace_d3", 1.0)],
+     # === Bridge V2 Dataset ===
+     "bridge": [
+         # ("bridge_oxe", 1.0),                                    # Version of Bridge V2 in Open-X GCP Bucket
+diff --git a/prismatic/vla/datasets/rlds/oxe/transforms.py b/prismatic/vla/datasets/rlds/oxe/transforms.py
+index bf848e98f0d8320377a79631dc631070bf053be5..da7e396c5643d8692514bfae6a60345610d9ac9e 100644
+--- a/prismatic/vla/datasets/rlds/oxe/transforms.py
++++ b/prismatic/vla/datasets/rlds/oxe/transforms.py
+@@ -847,7 +847,37 @@ def aloha_dataset_transform(trajectory: Dict[str, Any]) -> Dict[str, Any]:
+ 
+ 
+ # === Registry ===
++
++# BEGIN PANDA_D4_TRANSFORM
++def panda_pickplace_d4_dataset_transform(
++    trajectory: Dict[str, Any]
++) -> Dict[str, Any]:
++    """Keep the 7D Cartesian action and measured 8D joint proprioception."""
++    action = tf.cast(trajectory["action"], tf.float32)
++    trajectory["action"] = tf.concat(
++        [action[:, :6], tf.clip_by_value(action[:, -1:], 0.0, 1.0)],
++        axis=1,
++    )
++    return trajectory
++# END PANDA_D4_TRANSFORM
++
++
++# BEGIN PANDA_D3_TRANSFORM
++def panda_pickplace_d3_dataset_transform(
++    trajectory: Dict[str, Any]
++) -> Dict[str, Any]:
++    """Keep the 7D Cartesian action and measured 8D joint proprioception."""
++    action = tf.cast(trajectory["action"], tf.float32)
++    trajectory["action"] = tf.concat(
++        [action[:, :6], tf.clip_by_value(action[:, -1:], 0.0, 1.0)],
++        axis=1,
++    )
++    return trajectory
++# END PANDA_D3_TRANSFORM
++
+ OXE_STANDARDIZATION_TRANSFORMS = {
++    "panda_pickplace_d4": panda_pickplace_d4_dataset_transform,
++    "panda_pickplace_d3": panda_pickplace_d3_dataset_transform,
+     "bridge_oxe": bridge_oxe_dataset_transform,
+     "bridge_orig": bridge_orig_dataset_transform,
+     "bridge_dataset": bridge_orig_dataset_transform,

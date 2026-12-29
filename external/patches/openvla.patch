@@ -1,0 +1,161 @@
+diff --git a/prismatic/vla/datasets/rlds/dataset.py b/prismatic/vla/datasets/rlds/dataset.py
+index e9bcd93ebdbdd73c7d810da4d2283ce1829a9dc1..dd06ceea22ca383e3f48004028b81c1b7263fe79 100644
+--- a/prismatic/vla/datasets/rlds/dataset.py
++++ b/prismatic/vla/datasets/rlds/dataset.py
+@@ -206,8 +206,15 @@ def make_dataset_from_rlds(
+         with tf.io.gfile.GFile(dataset_statistics, "r") as f:
+             dataset_statistics = json.load(f)
+     elif dataset_statistics is None:
++        # PANDA_PICKPLACE_TRAIN_ONLY_STATISTICS
++        # Keep the official test split out of action normalization statistics.
++        statistics_split = (
++            "train"
++            if name in {"panda_pickplace_sim", "panda_pickplace_rotation_recovery"} and "train" in builder.info.splits
++            else "all"
++        )
+         full_dataset = dl.DLataset.from_rlds(
+-            builder, split="all", shuffle=False, num_parallel_reads=num_parallel_reads
++            builder, split=statistics_split, shuffle=False, num_parallel_reads=num_parallel_reads
+         ).traj_map(restructure, num_parallel_calls)
+         # tries to load from cache, otherwise computes on the fly
+         dataset_statistics = get_dataset_statistics(
+@@ -231,7 +238,10 @@ def make_dataset_from_rlds(
+         dataset_statistics["action"]["mask"] = np.array(action_normalization_mask)
+ 
+     # construct the dataset
+-    if "val" not in builder.info.splits:
++    # PANDA_PICKPLACE_OFFICIAL_SPLITS
++    if name in {"panda_pickplace_sim", "panda_pickplace_rotation_recovery"} and "test" in builder.info.splits:
++        split = "train" if train else "test"
++    elif "val" not in builder.info.splits:
+         split = "train[:95%]" if train else "train[95%:]"
+     else:
+         split = "train" if train else "val"
+diff --git a/prismatic/vla/datasets/rlds/oxe/configs.py b/prismatic/vla/datasets/rlds/oxe/configs.py
+index 2b8dcb93160490422456c092649540a3249ddbba..581c8e231ee850e4f18d2b97d6381e8d15ad5385 100644
+--- a/prismatic/vla/datasets/rlds/oxe/configs.py
++++ b/prismatic/vla/datasets/rlds/oxe/configs.py
+@@ -52,6 +52,38 @@ class ActionEncoding(IntEnum):
+ 
+ # === Individual Dataset Configs ===
+ OXE_DATASET_CONFIGS = {
++
++    # BEGIN PANDA_ROTATION_RECOVERY_CONFIG
++    "panda_pickplace_rotation_recovery": {
++        # The transform interleaves third-person and wrist images into one
++        # primary stream while repeating the synchronized action label.
++        "image_obs_keys": {"primary": "image", "secondary": None, "wrist": None},
++        "depth_obs_keys": {"primary": None, "secondary": None, "wrist": None},
++        "state_obs_keys": ["EEF_state", None, "gripper_state"],
++        "state_encoding": StateEncoding.POS_EULER,
++        "action_encoding": ActionEncoding.EEF_POS,
++    },
++    # END PANDA_ROTATION_RECOVERY_CONFIG
++
++    # BEGIN PANDA_D1_SINGLE_VIEW_V20_CONFIG
++    "panda_pickplace_sim": {
++        # Train OpenVLA using the fixed third-person/world image.
++        # RLDS observation["image"] becomes OpenVLA image_primary.
++        "image_obs_keys": {
++            "primary": "image",
++            "secondary": None,
++            "wrist": None,
++        },
++        "depth_obs_keys": {
++            "primary": None,
++            "secondary": None,
++            "wrist": None,
++        },
++        "state_obs_keys": ["EEF_state", None, "gripper_state"],
++        "state_encoding": StateEncoding.POS_EULER,
++        "action_encoding": ActionEncoding.EEF_POS,
++    },
++    # END PANDA_D1_SINGLE_VIEW_V20_CONFIG
+     "fractal20220817_data": {
+         "image_obs_keys": {"primary": "image", "secondary": None, "wrist": None},
+         "depth_obs_keys": {"primary": None, "secondary": None, "wrist": None},
+diff --git a/prismatic/vla/datasets/rlds/oxe/mixtures.py b/prismatic/vla/datasets/rlds/oxe/mixtures.py
+index aca03da44b66cc23a9b2a3c1d0dee8139578b0ba..8ef61419c9b4f2126eaecef1716891140db4f673 100644
+--- a/prismatic/vla/datasets/rlds/oxe/mixtures.py
++++ b/prismatic/vla/datasets/rlds/oxe/mixtures.py
+@@ -9,6 +9,8 @@ from typing import Dict, List, Tuple
+ 
+ # fmt: off
+ OXE_NAMED_MIXTURES: Dict[str, List[Tuple[str, float]]] = {
++    "panda_pickplace_rotation_recovery": [("panda_pickplace_rotation_recovery", 1.0)],
++    "panda_pickplace_sim": [("panda_pickplace_sim", 1.0)],
+     # === Bridge V2 Dataset ===
+     "bridge": [
+         # ("bridge_oxe", 1.0),                                    # Version of Bridge V2 in Open-X GCP Bucket
+diff --git a/prismatic/vla/datasets/rlds/oxe/transforms.py b/prismatic/vla/datasets/rlds/oxe/transforms.py
+index cc9c6871217defa2a68adc54088fe10cfaee3386..108d4814edb9913098a3436fb65c9d2c8c3d4fe9 100644
+--- a/prismatic/vla/datasets/rlds/oxe/transforms.py
++++ b/prismatic/vla/datasets/rlds/oxe/transforms.py
+@@ -841,8 +841,51 @@ def libero_dataset_transform(trajectory: Dict[str, Any]) -> Dict[str, Any]:
+     return trajectory
+ 
+ 
++
++
++
++
++
++
++
++
++# BEGIN PANDA_D1_SINGLE_VIEW_V20_TRANSFORM
++def panda_pickplace_sim_dataset_transform(
++    trajectory: Dict[str, Any]
++) -> Dict[str, Any]:
++    """Use one third-person image and one action for every D1 timestep."""
++    action = trajectory["action"]
++    state = trajectory["observation"]["state"]
++    gripper = tf.clip_by_value(action[:, -1:], 0.0, 1.0)
++
++    trajectory["action"] = tf.concat([action[:, :6], gripper], axis=1)
++    trajectory["observation"]["EEF_state"] = state[:, :6]
++    trajectory["observation"]["gripper_state"] = state[:, -1:]
++    return trajectory
++# END PANDA_D1_SINGLE_VIEW_V20_TRANSFORM
++
+ # === Registry ===
++
++# BEGIN PANDA_ROTATION_RECOVERY_TRANSFORM
++def panda_pickplace_rotation_recovery_dataset_transform(
++    trajectory: Dict[str, Any]
++) -> Dict[str, Any]:
++    """Use only the fixed third-person observation."""
++    action = trajectory["action"]
++    gripper = tf.clip_by_value(action[:, -1:], 0.0, 1.0)
++    state = trajectory["observation"]["state"]
++
++    trajectory["action"] = tf.concat(
++        [action[:, :6], gripper], axis=1
++    )
++    trajectory["observation"]["EEF_state"] = state[:, :6]
++    trajectory["observation"]["gripper_state"] = state[:, -1:]
++    return trajectory
++# END PANDA_ROTATION_RECOVERY_TRANSFORM
++
+ OXE_STANDARDIZATION_TRANSFORMS = {
++    "panda_pickplace_rotation_recovery": panda_pickplace_rotation_recovery_dataset_transform,
++    "panda_pickplace_sim": panda_pickplace_sim_dataset_transform,
+     "bridge_oxe": bridge_oxe_dataset_transform,
+     "bridge_orig": bridge_orig_dataset_transform,
+     "bridge_dataset": bridge_orig_dataset_transform,
+diff --git a/vla-scripts/finetune.py b/vla-scripts/finetune.py
+index ec51a6b3cffa2216dffba9fb0b5265a5dde3ebe8..a4b24e453f7a928e374cd29a6b814c67647ea4da 100644
+--- a/vla-scripts/finetune.py
++++ b/vla-scripts/finetune.py
+@@ -369,5 +369,11 @@ def finetune(cfg: FinetuneConfig) -> None:
+                 break
+ 
+ 
++    # PANDA_PICKPLACE_DESTROY_PROCESS_GROUP
++    # torchrun initializes a process group even for one GPU; close it cleanly.
++    if dist.is_initialized():
++        dist.destroy_process_group()
++
++
+ if __name__ == "__main__":
+     finetune()
